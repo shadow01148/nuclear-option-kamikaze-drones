@@ -12,7 +12,7 @@ namespace KamikazeDrones
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
         public const string PluginVersion = "1.0.1";
-        public const string KamikazeName  = "Q-FD (Kamikaze)";
+        public const string KamikazeName  = "Q-FD Kamikaze";
 
         private static readonly FieldInfo PilotCurrentStateField =
             typeof(Pilot).GetField("currentState",
@@ -43,7 +43,7 @@ namespace KamikazeDrones
 
         private void Awake()
         {
-            _enabled      = Config.Bind("General", "Enabled",      true,   "Enable Q-FD (Kamikaze) runtime variant and dive behavior. Singleplayer only.");
+            _enabled      = Config.Bind("General", "Enabled",      true,   "Enable Q-FD Kamikaze runtime variant and dive behavior. Singleplayer only.");
             _scanInterval = Config.Bind("General", "ScanInterval", 0.5f,   "Seconds between target assignment scans.");
             _maxRange     = Config.Bind("General", "MaxRange",     25000f, "Maximum distance (m) to search for hostile naval/ground targets.");
             _impactRadius = Config.Bind("General", "ImpactRadius", 12f,    "Proximity radius (m) considered an impact.");
