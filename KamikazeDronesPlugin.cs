@@ -11,7 +11,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.0.4";
+        public const string PluginVersion = "1.0.5";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -125,6 +125,11 @@ namespace KamikazeDrones
             clone.unitName = KamikazeName;
             clone.jsonKey = string.IsNullOrEmpty(baseDef.jsonKey) ? "Q4D_Kamikaze" : baseDef.jsonKey + "_Kamikaze";
             enc.aircraft.Add(clone);
+            if (enc.IndexLookup != null && !enc.IndexLookup.Contains(clone))
+            {
+                ((INetworkDefinition)clone).LookupIndex = enc.IndexLookup.Count;
+                enc.IndexLookup.Add(clone);
+            }
 
             RegisterDropBayMount(enc);
 
@@ -163,6 +168,11 @@ namespace KamikazeDrones
             wmClone.jsonKey = string.IsNullOrEmpty(baseMount.jsonKey) ? "Q4D_Kamikaze_Mount" : baseMount.jsonKey + "_Kamikaze";
             wmClone.description = "Kamikaze variant: dives into hostile ground, naval, or building targets on impact.";
             enc.weaponMounts.Add(wmClone);
+            if (enc.IndexLookup != null && !enc.IndexLookup.Contains(wmClone))
+            {
+                ((INetworkDefinition)wmClone).LookupIndex = enc.IndexLookup.Count;
+                enc.IndexLookup.Add(wmClone);
+            }
 
             int attached = 0;
             foreach (var def in enc.aircraft)
