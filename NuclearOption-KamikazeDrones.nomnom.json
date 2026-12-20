@@ -1,0 +1,33 @@
+{
+  "id": "NuclearOption-KamikazeDrones",
+  "displayName": "Kamikaze Drones",
+  "description": "Registers a separate Q-FD (Kamikaze) runtime variant in Encyclopedia that dives into hostile naval/ground units (GroundVehicle, Ship, Building) on impact. SINGLEPLAYER ONLY.",
+  "tags": [
+    "singleplayer",
+    "AI",
+    "weapons"
+  ],
+  "urls": [
+    {
+      "name": "info",
+      "url": "https://github.com/shadow01148/nuclear-option-kamikaze-drones"
+    }
+  ],
+  "authors": [
+    "shadow01148"
+  ],
+  "githubOwner": "shadow01148",
+  "githubRepoName": "nuclear-option-kamikaze-drones",
+  "autoUpdateArtifacts": "True",
+  "artifacts": [
+    {
+      "fileName": "NuclearOption-KamikazeDrones.dll",
+      "version": "1.0.0",
+      "category": "release",
+      "type": "plugin",
+      "gameVersion": "0.35",
+      "downloadUrl": "https://github.com/shadow01148/nuclear-option-kamikaze-drones/releases/download/v1.0.0/NuclearOption-KamikazeDrones.dll",
+      "hash": "sha256:61FD3768DBFACA1B400F608F02ABD71E5EB7D0B7330F423788A81DC888710B4D"
+    }
+  ]
+}
