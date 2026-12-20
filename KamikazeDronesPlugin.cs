@@ -3,6 +3,7 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
+using NuclearOption.SavedMission;
 using UnityEngine;
 
 namespace KamikazeDrones
@@ -51,6 +52,14 @@ namespace KamikazeDrones
         private static readonly MethodInfo MemberwiseCloneMethod =
             typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
         private static object _kamikazeLoadout;
+        private static WeaponMount _kamikazeMount;
+        private static float _blastYieldStatic;
+        private static float _impactRadiusStatic;
+        private static readonly HashSet<Aircraft> _detonated = new HashSet<Aircraft>();
+        private static readonly Dictionary<Aircraft, Vector3> _lastPositions = new Dictionary<Aircraft, Vector3>();
+        private static MissileDefinition _referenceMissile;
+        private static readonly AccessTools.FieldRef<Missile, float> MissileBlastYieldField =
+            AccessTools.FieldRefAccess<Missile, float>("blastYield");
         private static readonly Dictionary<Aircraft, float> _diveLogTimes = new Dictionary<Aircraft, float>();
 
         private ConfigEntry<bool>  _enabled;
@@ -75,6 +84,20 @@ namespace KamikazeDrones
             return !string.IsNullOrEmpty(n) && n.IndexOf("Kamikaze", System.StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        // The launch path copies loadouts, so reference equality alone misses drones. Same mounts
+        // in the same order is the best identity we get without a marker on the aircraft prefab.
+        private static bool SameLoadout(Loadout a, Loadout b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            var am = a.mounts;
+            var bm = b.mounts;
+            if (am == null || bm == null || am.Count != bm.Count) return false;
+            for (int i = 0; i < am.Count; i++)
+                if (am[i].WeaponMount != bm[i].WeaponMount) return false;
+            return true;
+        }
+
         private void Awake()
         {
             _enabled      = Config.Bind("General", "Enabled",      true,   "Enable Q-4D (Kamikaze) runtime variant and dive behavior. Singleplayer only.");
@@ -85,11 +108,17 @@ namespace KamikazeDrones
             _verbose      = Config.Bind("Debug",   "VerboseLogging", false, "Log registration, target locks, and impacts.");
 
             _log = Logger;
+            _blastYieldStatic = _blastYield.Value;
+            _impactRadiusStatic = _impactRadius.Value;
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(PilotSwitchStatePatch));
             _harmony.PatchAll(typeof(WeaponFirePatch));
             _harmony.PatchAll(typeof(KamikazeDivePatch));
             _harmony.PatchAll(typeof(KamikazeHeloDivePatch));
+            _harmony.PatchAll(typeof(KamikazePlaneNoTargetPatch));
+            _harmony.PatchAll(typeof(KamikazeHeloNoTargetPatch));
+            _harmony.PatchAll(typeof(KamikazeImpactPatch));
+            _harmony.PatchAll(typeof(KamikazeFragmentsPatch));
             _harmony.PatchAll(typeof(SpawnAircraftPatch));
 
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
@@ -108,7 +137,13 @@ namespace KamikazeDrones
                 TryRegisterKamikazeVariant();
 
             if (PilotCurrentStateField == null || CurrentTargetField == null) return;
-            if (!GameManager.GetLocalAircraft(out Aircraft local) || local == null) return;
+            if (!GameManager.GetLocalAircraft(out Aircraft local) || local == null)
+            {
+                // Host/server or spectator: any aircraft of a faction is enough to run the scans.
+                foreach (var candidate in FindObjectsOfType<Aircraft>())
+                    if (candidate != null && candidate.NetworkHQ != null) { local = candidate; break; }
+            }
+            if (local == null) return;
 
             if (Time.time >= _nextScan)
             {
@@ -155,13 +190,15 @@ namespace KamikazeDrones
                 }
 
                 float distSqr = (target.transform.position - drone.transform.position).sqrMagnitude;
+                if (target.disabled)
+                {
+                    (done ?? (done = new List<Aircraft>())).Add(drone);
+                    continue;
+                }
                 if (distSqr <= impactSqr)
                 {
-                    if (_verbose.Value)
-                        Logger.LogInfo($"Kamikaze impact: {drone.name} -> {target.name} (yield {_blastYield.Value})");
-                    DamageEffects.BlastFrag(_blastYield.Value, drone.transform.position, drone.persistentID, PersistentID.None);
+                    Detonate(drone, target.transform.position);
                     (done ?? (done = new List<Aircraft>())).Add(drone);
-                    Destroy(drone.gameObject);
                 }
             }
 
@@ -232,6 +269,7 @@ namespace KamikazeDrones
             wmClone.mountName = KamikazeName;
             wmClone.jsonKey = string.IsNullOrEmpty(baseMount.jsonKey) ? "Q4D_Kamikaze_Mount" : baseMount.jsonKey + "_Kamikaze";
             wmClone.description = "Kamikaze variant: dives into hostile ground, naval, or building targets on impact.";
+            _kamikazeMount = wmClone;
             if (wmClone.info != null)
             {
                 var infoClone = Instantiate(wmClone.info);
@@ -498,6 +536,23 @@ namespace KamikazeDrones
                 _log?.LogInfo($"Kamikaze dive override: {aircraft.name} -> {target.name}");
             }
 
+            Vector3 now = aircraft.transform.position;
+            if (WaterManager.IsUnderWater(now))
+            {
+                Detonate(aircraft, now);
+                return;
+            }
+            if (_lastPositions.TryGetValue(aircraft, out Vector3 previous))
+            {
+                float radius = _impactRadiusStatic + Mathf.Max(target.radarAlt, 0f);
+                if (SegmentDistanceSqr(previous, now, target.transform.position) <= radius * radius)
+                {
+                    Detonate(aircraft, now);
+                    return;
+                }
+            }
+            _lastPositions[aircraft] = now;
+
             var inputs = aircraft.GetInputs();
             if (inputs != null) inputs.throttle = 1f;
 
@@ -516,6 +571,155 @@ namespace KamikazeDrones
                     effort: 1f, bankAllowed: 180f, followTerrain: true, altitudeHold: 0f, targetVelocity: targetVel);
         }
 
+        private static Unit NearestHostile(Aircraft a)
+        {
+            if (a == null || a.NetworkHQ == null) return null;
+            Unit best = null;
+            float bestSqr = float.MaxValue;
+            foreach (var u in FindObjectsOfType<Unit>())
+            {
+                if (u == null || u.disabled || u.NetworkHQ == null || u.NetworkHQ == a.NetworkHQ) continue;
+                float d = (u.transform.position - a.transform.position).sqrMagnitude;
+                if (d < bestSqr) { bestSqr = d; best = u; }
+            }
+            return best;
+        }
+
+        // NoTarget is the actual RTB path: AIPilotCombatModes.NoTarget switches to the landing
+        // state after 15 s without a target (and immediately when fuel is low), and
+        // AIHeloCombatState.NoTarget flies at the nearest airbase and lands after 15 s within
+        // 3 km. Blocking SwitchState alone leaves the drone flying home, so skip NoTarget
+        // entirely and keep it pointed at a target.
+        [HarmonyPatch(typeof(AIPilotCombatModes), "NoTarget")]
+        private static class KamikazePlaneNoTargetPatch
+        {
+            private static readonly AccessTools.FieldRef<AIPilotCombatModes, float> TimeWithoutTarget =
+                AccessTools.FieldRefAccess<AIPilotCombatModes, float>("timeWithoutTarget");
+
+            private static bool Prefix(AIPilotCombatModes __instance, Aircraft ___aircraft)
+            {
+                if (!IsKamikazeAircraft(___aircraft)) return true;
+                TimeWithoutTarget(__instance) = 0f;
+                Unit target = CurrentTargetField?.GetValue(__instance) as Unit;
+                if (target == null || target.disabled) target = NearestHostile(___aircraft);
+                GlobalPosition aim = target != null
+                    ? target.GlobalPosition()
+                    : ___aircraft.GlobalPosition() + ___aircraft.transform.forward * 10000f;
+                DestinationField?.SetValue(__instance, aim);
+                var inputs = ___aircraft.GetInputs();
+                if (inputs != null) inputs.throttle = 1f;
+                return false;
+            }
+        }
+
+        [HarmonyPatch(typeof(AIHeloCombatState), "NoTarget")]
+        private static class KamikazeHeloNoTargetPatch
+        {
+            private static readonly AccessTools.FieldRef<AIHeloCombatState, float> TimeWithoutTarget =
+                AccessTools.FieldRefAccess<AIHeloCombatState, float>("timeWithoutTarget");
+
+            private static bool Prefix(AIHeloCombatState __instance, Aircraft ___aircraft)
+            {
+                if (!IsKamikazeAircraft(___aircraft)) return true;
+                TimeWithoutTarget(__instance) = 0f;
+                Unit target = HeloCurrentTargetField?.GetValue(__instance) as Unit;
+                if (target == null || target.disabled) target = NearestHostile(___aircraft);
+                GlobalPosition aim = target != null
+                    ? target.GlobalPosition()
+                    : ___aircraft.GlobalPosition() + ___aircraft.transform.forward * 10000f;
+                DestinationField?.SetValue(__instance, aim);
+                return false;
+            }
+        }
+
+        // Contact is the reliable impact: the drone can crash and be disabled before the
+        // per-frame proximity check sees it, and a fast grazing pass can tunnel the sphere.
+        [HarmonyPatch(typeof(AeroPart), "OnCollisionEnter", typeof(Collision))]
+        private static class KamikazeImpactPatch
+        {
+            private static void Postfix(AeroPart __instance, Collision collision)
+            {
+                Aircraft drone = __instance.parentUnit as Aircraft;
+                if (drone == null || !drone.LocalSim || !IsKamikazeAircraft(drone)) return;
+                if (collision.contactCount == 0 || collision.relativeVelocity.sqrMagnitude < 4f) return;
+                ContactPoint contact = collision.GetContact(0);
+                Detonate(drone, contact.point);
+            }
+        }
+
+        // Shot down in the air: a shattered part means the airframe is breaking up, so the
+        // warhead goes off instead of the drone falling as inert debris.
+        [HarmonyPatch(typeof(UnitPart), "SpawnFragments")]
+        private static class KamikazeFragmentsPatch
+        {
+            private static void Postfix(UnitPart __instance)
+            {
+                Aircraft drone = __instance.parentUnit as Aircraft;
+                if (drone == null || !drone.LocalSim || !IsKamikazeAircraft(drone)) return;
+                Detonate(drone, __instance.xform.position);
+            }
+        }
+
+        private static MissileDefinition GetReferenceMissile()
+        {
+            if (_referenceMissile != null) return _referenceMissile;
+            if (Encyclopedia.i == null || Encyclopedia.i.missiles == null) return null;
+            foreach (var def in Encyclopedia.i.missiles)
+            {
+                if (def == null || def.unitPrefab == null) continue;
+                var m = def.unitPrefab.GetComponent<Missile>();
+                if (m == null) continue;
+                var info = m.GetWeaponInfo();
+                if (info != null && info.nuclear) continue;
+                if (m.GetYield() <= 0f) continue;
+                _referenceMissile = def;
+                break;
+            }
+            return _referenceMissile;
+        }
+
+        private static void Detonate(Aircraft drone, Vector3 position)
+        {
+            if (drone == null || !_detonated.Add(drone)) return;
+            if (_verbose.Value)
+                _log?.LogInfo($"Kamikaze impact: {drone.name} at {position} (yield {_blastYieldStatic})");
+
+            if (drone.LocalSim)
+            {
+                // A real missile warhead gives the native shockwave, fragments, effects and
+                // kill credit. BlastFrag alone is fragmentation with no visual explosion.
+                MissileDefinition reference = GetReferenceMissile();
+                if (reference != null)
+                {
+                    try
+                    {
+                        Missile blast = NetworkSceneSingleton<Spawner>.i.SpawnMissile(
+                            reference, position, Quaternion.LookRotation(Vector3.up), Vector3.zero, null, drone);
+                        MissileBlastYieldField(blast) = _blastYieldStatic;
+                        blast.Arm();
+                        blast.Detonate(Vector3.up, hitArmor: false, hitTerrain: false);
+                    }
+                    catch (System.Exception ex)
+                    {
+                        _log?.LogWarning($"Kamikaze blast failed ({ex.Message}); falling back to BlastFrag.");
+                        DamageEffects.BlastFrag(_blastYieldStatic, position, drone.persistentID, PersistentID.None);
+                    }
+                }
+                else
+                {
+                    DamageEffects.BlastFrag(_blastYieldStatic, position, drone.persistentID, PersistentID.None);
+                }
+            }
+            Destroy(drone.gameObject);
+        }
+
+        private static float SegmentDistanceSqr(Vector3 a, Vector3 b, Vector3 p)
+        {
+            Vector3 ab = b - a;
+            float t = ab.sqrMagnitude > 0.0001f ? Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude) : 0f;
+            return (a + ab * t - p).sqrMagnitude;
+        }
+
         [HarmonyPatch(typeof(Spawner), "SpawnAircraft")]
         private static class SpawnAircraftPatch
         {
@@ -528,8 +732,9 @@ namespace KamikazeDrones
                         + $"loadoutMatch={ReferenceEquals(loadout, _kamikazeLoadout)} "
                         + $"pilotType={(p != null ? p.pilotType.ToString() : "none")}");
                 }
-                if (__result == null || loadout == null || _kamikazeLoadout == null) return;
-                if (!ReferenceEquals(loadout, _kamikazeLoadout)) return;
+                if (__result == null || _kamikazeLoadout == null) return;
+                Loadout actual = loadout != null ? loadout : __result.loadout;
+                if (!SameLoadout(actual, (Loadout)_kamikazeLoadout)) return;
                 __result.gameObject.AddComponent<KamikazeDroneMarker>();
                 if (_verbose.Value) _log?.LogInfo($"Marked spawned drone '{__result.name}' as kamikaze.");
             }
