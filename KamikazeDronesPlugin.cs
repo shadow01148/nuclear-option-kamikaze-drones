@@ -7,12 +7,16 @@ using UnityEngine;
 
 namespace KamikazeDrones
 {
+    // Added to the cloned drone prefab. The spawn path assigns the Aircraft its definition from
+    // that prefab, not from the MountedUnit we swap, so a name check alone can miss the drone.
+    public class KamikazeDroneMarker : MonoBehaviour { }
+
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class KamikazeDronesPlugin : BaseUnityPlugin
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.2.2";
+        public const string PluginVersion = "1.2.3";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -31,12 +35,30 @@ namespace KamikazeDrones
             typeof(PilotBaseState).GetField("controlInputs",
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
+        // Helo/tiltwing drones (Pilot.pilotType != Plane) never get an AIPilotCombatModes:
+        // Pilot.SetStartingAiState leaves AICombatState null and runs AIHeloCombatState instead.
+        private static readonly FieldInfo HeloCurrentTargetField =
+            typeof(AIHeloCombatState).GetField("currentTarget",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        // SpawnAircraft instantiates the prefab and never assigns Aircraft.definition, so the spawned
+        // drone keeps the base Q-4D definition. The kamikaze Drop Bay's MountedUnit gets a unique
+        // Loadout instance instead; RailLaunch passes that exact reference to SpawnAircraft, which is
+        // the only reliable way to tell our drone from an ordinary Q-4D launch.
+        private static readonly FieldInfo MountedUnitLoadoutField =
+            typeof(MountedUnit).GetField("loadout",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly MethodInfo MemberwiseCloneMethod =
+            typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static object _kamikazeLoadout;
+
         private ConfigEntry<bool>  _enabled;
         private ConfigEntry<float> _scanInterval;
         private ConfigEntry<float> _maxRange;
         private ConfigEntry<float> _impactRadius;
         private ConfigEntry<float> _blastYield;
-        private ConfigEntry<bool>  _verbose;
+        private static ConfigEntry<bool> _verbose;
+        private static BepInEx.Logging.ManualLogSource _log;
 
         private readonly Dictionary<Aircraft, Unit> _assignments = new Dictionary<Aircraft, Unit>();
         private Harmony _harmony;
@@ -45,7 +67,9 @@ namespace KamikazeDrones
 
         private static bool IsKamikazeAircraft(Aircraft a)
         {
-            if (a == null || a.definition == null) return false;
+            if (a == null) return false;
+            if (a.GetComponentInChildren<KamikazeDroneMarker>(true) != null) return true;
+            if (a.definition == null) return false;
             string n = a.definition.unitName;
             return !string.IsNullOrEmpty(n) && n.IndexOf("Kamikaze", System.StringComparison.OrdinalIgnoreCase) >= 0;
         }
@@ -59,10 +83,13 @@ namespace KamikazeDrones
             _blastYield   = Config.Bind("General", "BlastYield",   500f,   "Explosion blast yield (kg) applied via DamageEffects.BlastFrag on impact.");
             _verbose      = Config.Bind("Debug",   "VerboseLogging", false, "Log registration, target locks, and impacts.");
 
+            _log = Logger;
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(PilotSwitchStatePatch));
             _harmony.PatchAll(typeof(WeaponFirePatch));
             _harmony.PatchAll(typeof(KamikazeDivePatch));
+            _harmony.PatchAll(typeof(KamikazeHeloDivePatch));
+            _harmony.PatchAll(typeof(SpawnAircraftPatch));
 
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
         }
@@ -103,17 +130,25 @@ namespace KamikazeDrones
                 var pilot = drone.GetComponent<Pilot>();
                 if (pilot != null)
                 {
-                    var currentState = PilotCurrentStateField.GetValue(pilot) as PilotBaseState;
-                    if (!(currentState is AIPilotCombatModes) && pilot.AICombatState != null)
-                    {
-                        pilot.SwitchState(pilot.AICombatState);
-                        currentState = pilot.AICombatState;
-                    }
+                    var currentState = PilotCurrentStateField?.GetValue(pilot) as PilotBaseState;
                     if (currentState is AIPilotCombatModes combat)
                     {
                         CurrentTargetField.SetValue(combat, target);
-                        DestinationField?.SetValue(combat, target.transform.position.ToGlobalPosition());
-                        if (ControlInputsField?.GetValue(combat) is ControlInputs inputs)
+                    }
+                    else if (currentState is AIHeloCombatState helo)
+                    {
+                        HeloCurrentTargetField?.SetValue(helo, target);
+                    }
+                    else if (pilot.AICombatState != null)
+                    {
+                        pilot.SwitchState(pilot.AICombatState);
+                        currentState = pilot.AICombatState;
+                        if (currentState is AIPilotCombatModes forced) CurrentTargetField.SetValue(forced, target);
+                    }
+                    if (currentState != null)
+                    {
+                        DestinationField?.SetValue(currentState, target.transform.position.ToGlobalPosition());
+                        if (ControlInputsField?.GetValue(currentState) is ControlInputs inputs)
                             inputs.throttle = 1f;
                     }
                 }
@@ -152,6 +187,7 @@ namespace KamikazeDrones
             clone.name = baseDef.name + "_Kamikaze";
             clone.unitName = KamikazeName;
             clone.jsonKey = string.IsNullOrEmpty(baseDef.jsonKey) ? "Q4D_Kamikaze" : baseDef.jsonKey + "_Kamikaze";
+
             enc.aircraft.Add(clone);
             if (enc.IndexLookup != null && !enc.IndexLookup.Contains(clone))
             {
@@ -234,6 +270,23 @@ namespace KamikazeDrones
                     }
                     if (_verbose.Value || swapped > 0)
                         Logger.LogInfo($"Swapped {swapped} UnitDefinition reference(s) on {prefabClone.name} -> {kamikazeDef.unitName}.");
+
+                    foreach (var mu in prefabClone.GetComponentsInChildren<MountedUnit>(true))
+                    {
+                        if (mu == null || !ReferenceEquals(mu.definition, kamikazeDef)) continue;
+                        if (MountedUnitLoadoutField == null || MemberwiseCloneMethod == null) break;
+                        object original = MountedUnitLoadoutField.GetValue(mu);
+                        if (original == null)
+                        {
+                            Logger.LogWarning("Kamikaze Drop Bay MountedUnit has no loadout; spawned drones cannot be identified.");
+                            break;
+                        }
+                        object copy = MemberwiseCloneMethod.Invoke(original, null);
+                        MountedUnitLoadoutField.SetValue(mu, copy);
+                        _kamikazeLoadout = copy;
+                    }
+                    if (_kamikazeLoadout == null)
+                        Logger.LogWarning("Could not tag the kamikaze Drop Bay loadout; spawned drones fall back to name matching.");
                     wmClone.prefab = prefabClone;
                 }
             }
@@ -304,9 +357,11 @@ namespace KamikazeDrones
         private void RefreshAssignments(Aircraft local)
         {
             var hostiles = new List<Unit>();
+            var anyHostiles = new List<Unit>();
             foreach (var u in FindObjectsOfType<Unit>())
             {
                 if (u == null || u.NetworkHQ == null || u.NetworkHQ == local.NetworkHQ) continue;
+                anyHostiles.Add(u);
                 if (u is GroundVehicle || u is Ship || u is Building)
                     hostiles.Add(u);
             }
@@ -314,9 +369,8 @@ namespace KamikazeDrones
             float maxRangeSqr = _maxRange.Value * _maxRange.Value;
             foreach (var a in FindObjectsOfType<Aircraft>())
             {
-                if (a == null || a == local || a.NetworkHQ != local.NetworkHQ || a.definition == null) continue;
-                string name = a.definition.unitName;
-                if (string.IsNullOrEmpty(name) || name.IndexOf("Kamikaze", System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (a == null || a == local || a.NetworkHQ != local.NetworkHQ) continue;
+                if (!IsKamikazeAircraft(a)) continue;
 
                 if (_assignments.TryGetValue(a, out var existing) && existing != null)
                     continue;
@@ -331,6 +385,20 @@ namespace KamikazeDrones
                     {
                         bestDist = d;
                         best = h;
+                    }
+                }
+                // No ground/naval/building target in range: fall back to any hostile so the drone
+                // still has a dive target instead of dropping into NoTarget and turning home.
+                if (best == null)
+                {
+                    foreach (var h in anyHostiles)
+                    {
+                        float d = (h.transform.position - pos).sqrMagnitude;
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = h;
+                        }
                     }
                 }
 
@@ -385,23 +453,59 @@ namespace KamikazeDrones
                 Unit target = CurrentTargetField?.GetValue(__instance) as Unit;
                 if (target == null) return true;
 
-                var inputs = aircraft.GetInputs();
-                if (inputs != null) inputs.throttle = 1f;
-
-                GlobalPosition aim = target.GlobalPosition();
-                Vector3 targetVel = target.rb != null ? target.rb.linearVelocity : Vector3.zero;
-                if (targetVel.sqrMagnitude > 1f)
-                {
-                    float lead = Mathf.Min(FastMath.Distance(aim, aircraft.GlobalPosition()) / Mathf.Max(aircraft.speed, 10f), 10f);
-                    aim += targetVel * lead;
-                }
-
-                if (aircraft.autopilot is AutopilotHelo)
-                    aircraft.autopilot.AutoAim(aim, 0f, aircraft.transform.forward, targetVel, followTerrain: true);
-                else
-                    aircraft.autopilot.AutoAim(aim, aimVelocity: true, ignoreCollisions: true, runwayAlign: false,
-                        effort: 1f, bankAllowed: 180f, followTerrain: true, altitudeHold: 0f, targetVelocity: targetVel);
+                ApplyKamikazeAim(aircraft, target);
                 return false;
+            }
+        }
+
+        // Same override for helo/tiltwing drones: their Pilot runs AIHeloCombatState, and
+        // AIPilotCombatModes is never instantiated for them (AICombatState stays null), so the
+        // patch above alone can never fire on those airframes.
+        [HarmonyPatch(typeof(AIHeloCombatState), "FixedUpdateState")]
+        private static class KamikazeHeloDivePatch
+        {
+            private static bool Prefix(AIHeloCombatState __instance, Pilot pilot)
+            {
+                Aircraft aircraft = pilot != null ? pilot.aircraft : null;
+                if (!IsKamikazeAircraft(aircraft)) return true;
+
+                Unit target = HeloCurrentTargetField?.GetValue(__instance) as Unit;
+                if (target == null) return true;
+
+                ApplyKamikazeAim(aircraft, target);
+                return false;
+            }
+        }
+
+        private static void ApplyKamikazeAim(Aircraft aircraft, Unit target)
+        {
+            var inputs = aircraft.GetInputs();
+            if (inputs != null) inputs.throttle = 1f;
+
+            GlobalPosition aim = target.GlobalPosition();
+            Vector3 targetVel = target.rb != null ? target.rb.linearVelocity : Vector3.zero;
+            if (targetVel.sqrMagnitude > 1f)
+            {
+                float lead = Mathf.Min(FastMath.Distance(aim, aircraft.GlobalPosition()) / Mathf.Max(aircraft.speed, 10f), 10f);
+                aim += targetVel * lead;
+            }
+
+            if (aircraft.autopilot is AutopilotHelo)
+                aircraft.autopilot.AutoAim(aim, 0f, aircraft.transform.forward, targetVel, followTerrain: true);
+            else
+                aircraft.autopilot.AutoAim(aim, aimVelocity: true, ignoreCollisions: true, runwayAlign: false,
+                    effort: 1f, bankAllowed: 180f, followTerrain: true, altitudeHold: 0f, targetVelocity: targetVel);
+        }
+
+        [HarmonyPatch(typeof(Spawner), "SpawnAircraft")]
+        private static class SpawnAircraftPatch
+        {
+            private static void Postfix(Aircraft __result, NuclearOption.SavedMission.Loadout loadout)
+            {
+                if (__result == null || loadout == null || _kamikazeLoadout == null) return;
+                if (!ReferenceEquals(loadout, _kamikazeLoadout)) return;
+                __result.gameObject.AddComponent<KamikazeDroneMarker>();
+                if (_verbose.Value) _log?.LogInfo($"Marked spawned drone '{__result.name}' as kamikaze.");
             }
         }
 
@@ -414,6 +518,7 @@ namespace KamikazeDrones
                 var aircraft = __instance.aircraft;
                 if (!IsKamikazeAircraft(aircraft)) return true;
                 if (ReferenceEquals(state, __instance.AILandingState)
+                 || ReferenceEquals(state, __instance.AIHeloLandingState)
                  || ReferenceEquals(state, __instance.AITaxiState)
                  || ReferenceEquals(state, __instance.parkedState)
                  || ReferenceEquals(state, __instance.AITransportState))
