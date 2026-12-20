@@ -12,7 +12,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.1.1";
+        public const string PluginVersion = "1.2.0";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -149,14 +149,14 @@ namespace KamikazeDrones
                 enc.IndexLookup.Add(clone);
             }
 
-            RegisterDropBayMount(enc);
+            RegisterDropBayMount(enc, baseDef, clone);
 
             _registered = true;
             if (_verbose.Value)
                 Logger.LogInfo($"Registered runtime variant: {KamikazeName} (cloned from {baseDef.unitName})");
         }
 
-        private void RegisterDropBayMount(Encyclopedia enc)
+        private void RegisterDropBayMount(Encyclopedia enc, AircraftDefinition baseDef, AircraftDefinition kamikazeDef)
         {
             if (enc.weaponMounts == null) return;
 
@@ -204,6 +204,26 @@ namespace KamikazeDrones
                     {
                         if (w != null) w.info = infoClone;
                     }
+                    int swapped = 0;
+                    foreach (var mb in prefabClone.GetComponentsInChildren<MonoBehaviour>(true))
+                    {
+                        if (mb == null) continue;
+                        var fields = mb.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        foreach (var f in fields)
+                        {
+                            if (typeof(UnitDefinition).IsAssignableFrom(f.FieldType))
+                            {
+                                var val = f.GetValue(mb) as UnitDefinition;
+                                if (val == baseDef)
+                                {
+                                    f.SetValue(mb, kamikazeDef);
+                                    swapped++;
+                                }
+                            }
+                        }
+                    }
+                    if (_verbose.Value || swapped > 0)
+                        Logger.LogInfo($"Swapped {swapped} UnitDefinition reference(s) on {prefabClone.name} -> {kamikazeDef.unitName}.");
                     wmClone.prefab = prefabClone;
                 }
             }
