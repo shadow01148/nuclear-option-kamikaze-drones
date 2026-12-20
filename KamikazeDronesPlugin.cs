@@ -51,6 +51,7 @@ namespace KamikazeDrones
         private static readonly MethodInfo MemberwiseCloneMethod =
             typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
         private static object _kamikazeLoadout;
+        private static readonly Dictionary<Aircraft, float> _diveLogTimes = new Dictionary<Aircraft, float>();
 
         private ConfigEntry<bool>  _enabled;
         private ConfigEntry<float> _scanInterval;
@@ -372,6 +373,14 @@ namespace KamikazeDrones
                 if (a == null || a == local || a.NetworkHQ != local.NetworkHQ) continue;
                 if (!IsKamikazeAircraft(a)) continue;
 
+                if (_verbose.Value)
+                {
+                    var p = a.GetComponent<Pilot>();
+                    string st = (p != null && PilotCurrentStateField != null)
+                        ? (PilotCurrentStateField.GetValue(p)?.GetType().Name ?? "null") : "no pilot";
+                    Logger.LogInfo($"Kamikaze drone {a.name}: pilotType={(p != null ? p.pilotType.ToString() : "?")} state={st} definition={(a.definition != null ? a.definition.unitName : "null")}");
+                }
+
                 if (_assignments.TryGetValue(a, out var existing) && existing != null)
                     continue;
 
@@ -407,6 +416,10 @@ namespace KamikazeDrones
                     _assignments[a] = best;
                     if (_verbose.Value)
                         Logger.LogInfo($"Kamikaze assigned: {a.name} -> {best.name}");
+                }
+                else if (_verbose.Value)
+                {
+                    Logger.LogInfo($"Kamikaze {a.name}: no hostile within {_maxRange.Value:0} m ({anyHostiles.Count} hostile(s) in mission).");
                 }
             }
         }
@@ -479,6 +492,12 @@ namespace KamikazeDrones
 
         private static void ApplyKamikazeAim(Aircraft aircraft, Unit target)
         {
+            if (_verbose.Value && (!_diveLogTimes.TryGetValue(aircraft, out float t) || Time.time - t > 2f))
+            {
+                _diveLogTimes[aircraft] = Time.time;
+                _log?.LogInfo($"Kamikaze dive override: {aircraft.name} -> {target.name}");
+            }
+
             var inputs = aircraft.GetInputs();
             if (inputs != null) inputs.throttle = 1f;
 
@@ -500,8 +519,15 @@ namespace KamikazeDrones
         [HarmonyPatch(typeof(Spawner), "SpawnAircraft")]
         private static class SpawnAircraftPatch
         {
-            private static void Postfix(Aircraft __result, NuclearOption.SavedMission.Loadout loadout)
+            private static void Postfix(Aircraft __result, GameObject prefab, NuclearOption.SavedMission.Loadout loadout)
             {
+                if (_verbose.Value)
+                {
+                    var p = __result != null ? __result.GetComponent<Pilot>() : null;
+                    _log?.LogInfo($"SpawnAircraft '{(__result != null ? __result.name : "null")}' prefab='{(prefab != null ? prefab.name : "null")}' "
+                        + $"loadoutMatch={ReferenceEquals(loadout, _kamikazeLoadout)} "
+                        + $"pilotType={(p != null ? p.pilotType.ToString() : "none")}");
+                }
                 if (__result == null || loadout == null || _kamikazeLoadout == null) return;
                 if (!ReferenceEquals(loadout, _kamikazeLoadout)) return;
                 __result.gameObject.AddComponent<KamikazeDroneMarker>();
