@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
+using HarmonyLib;
 using UnityEngine;
 
 namespace KamikazeDrones
@@ -11,7 +12,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.0.6";
+        public const string PluginVersion = "1.1.0";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -38,8 +39,16 @@ namespace KamikazeDrones
         private ConfigEntry<bool>  _verbose;
 
         private readonly Dictionary<Aircraft, Unit> _assignments = new Dictionary<Aircraft, Unit>();
+        private Harmony _harmony;
         private float _nextScan;
         private bool _registered;
+
+        private static bool IsKamikazeAircraft(Aircraft a)
+        {
+            if (a == null || a.definition == null) return false;
+            string n = a.definition.unitName;
+            return !string.IsNullOrEmpty(n) && n.IndexOf("Kamikaze", System.StringComparison.OrdinalIgnoreCase) >= 0;
+        }
 
         private void Awake()
         {
@@ -50,7 +59,15 @@ namespace KamikazeDrones
             _blastYield   = Config.Bind("General", "BlastYield",   500f,   "Explosion blast yield (kg) applied via DamageEffects.BlastFrag on impact.");
             _verbose      = Config.Bind("Debug",   "VerboseLogging", false, "Log registration, target locks, and impacts.");
 
+            _harmony = new Harmony(PluginGuid);
+            _harmony.PatchAll(typeof(PilotSwitchStatePatch));
+
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
+        }
+
+        private void OnDestroy()
+        {
+            _harmony?.UnpatchSelf();
         }
 
         private void Update()
@@ -175,6 +192,19 @@ namespace KamikazeDrones
                 infoClone.shortName = "Q-4D K";
                 infoClone.description = wmClone.description;
                 wmClone.info = infoClone;
+
+                if (wmClone.prefab != null)
+                {
+                    var prefabClone = Instantiate(wmClone.prefab);
+                    prefabClone.name = wmClone.prefab.name + "_Kamikaze";
+                    prefabClone.SetActive(false);
+                    DontDestroyOnLoad(prefabClone);
+                    foreach (var w in prefabClone.GetComponentsInChildren<Weapon>(true))
+                    {
+                        if (w != null) w.info = infoClone;
+                    }
+                    wmClone.prefab = prefabClone;
+                }
             }
             enc.weaponMounts.Add(wmClone);
             if (enc.IndexLookup != null && !enc.IndexLookup.Contains(wmClone))
@@ -279,6 +309,19 @@ namespace KamikazeDrones
                     if (_verbose.Value)
                         Logger.LogInfo($"Kamikaze assigned: {a.name} -> {best.name}");
                 }
+            }
+        }
+        [HarmonyPatch(typeof(Pilot), "SwitchState")]
+        private static class PilotSwitchStatePatch
+        {
+            private static bool Prefix(Pilot __instance, PilotBaseState state)
+            {
+                if (__instance == null || state == null) return true;
+                if (!ReferenceEquals(state, __instance.AILandingState)) return true;
+                var aircraft = __instance.aircraft;
+                if (IsKamikazeAircraft(aircraft))
+                    return false;
+                return true;
             }
         }
     }
