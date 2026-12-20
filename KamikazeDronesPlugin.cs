@@ -11,7 +11,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.0.1";
         public const string KamikazeName  = "Q-FD (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -34,6 +34,7 @@ namespace KamikazeDrones
         private ConfigEntry<float> _scanInterval;
         private ConfigEntry<float> _maxRange;
         private ConfigEntry<float> _impactRadius;
+        private ConfigEntry<float> _blastYield;
         private ConfigEntry<bool>  _verbose;
 
         private readonly Dictionary<Aircraft, Unit> _assignments = new Dictionary<Aircraft, Unit>();
@@ -46,6 +47,7 @@ namespace KamikazeDrones
             _scanInterval = Config.Bind("General", "ScanInterval", 0.5f,   "Seconds between target assignment scans.");
             _maxRange     = Config.Bind("General", "MaxRange",     25000f, "Maximum distance (m) to search for hostile naval/ground targets.");
             _impactRadius = Config.Bind("General", "ImpactRadius", 12f,    "Proximity radius (m) considered an impact.");
+            _blastYield   = Config.Bind("General", "BlastYield",   500f,   "Explosion blast yield (kg) applied via DamageEffects.BlastFrag on impact.");
             _verbose      = Config.Bind("Debug",   "VerboseLogging", false, "Log registration, target locks, and impacts.");
 
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
@@ -92,7 +94,8 @@ namespace KamikazeDrones
                 if (distSqr <= impactSqr)
                 {
                     if (_verbose.Value)
-                        Logger.LogInfo($"Kamikaze impact: {drone.name} -> {target.name}");
+                        Logger.LogInfo($"Kamikaze impact: {drone.name} -> {target.name} (yield {_blastYield.Value})");
+                    DamageEffects.BlastFrag(_blastYield.Value, drone.transform.position, drone.persistentID, PersistentID.None);
                     (done ?? (done = new List<Aircraft>())).Add(drone);
                     Destroy(drone.gameObject);
                 }
