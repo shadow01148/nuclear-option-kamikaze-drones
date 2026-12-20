@@ -1,7 +1,7 @@
 {
   "id": "NuclearOption-KamikazeDrones",
   "displayName": "Kamikaze Drones",
-  "description": "Registers a separate Q-4D Kamikaze runtime variant in Encyclopedia that dives into hostile naval/ground units (GroundVehicle, Ship, Building) on impact. SINGLEPLAYER ONLY.",
+  "description": "Registers a separate Q-4D (Kamikaze) runtime variant and Drop Bay mount in Encyclopedia that dives into hostile naval/ground units (GroundVehicle, Ship, Building) on impact. SINGLEPLAYER ONLY.",
   "tags": [
     "singleplayer",
     "AI",
@@ -22,12 +22,12 @@
   "artifacts": [
     {
       "fileName": "NuclearOption-KamikazeDrones.dll",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "category": "release",
       "type": "plugin",
       "gameVersion": "0.35",
-      "downloadUrl": "https://github.com/shadow01148/nuclear-option-kamikaze-drones/releases/download/v1.0.2/NuclearOption-KamikazeDrones.dll",
-      "hash": "sha256:B9FD0E141032C4E531B102EFACBC312FC751307B3F51C52A01B94746B3D47C12"
+      "downloadUrl": "https://github.com/shadow01148/nuclear-option-kamikaze-drones/releases/download/v1.0.3/NuclearOption-KamikazeDrones.dll",
+      "hash": "sha256:201B06B5E1E3E9571D54EBF85609E716FAA89DC865FAB96AD2BCFC80BA6D0BC7"
     }
   ]
 }
