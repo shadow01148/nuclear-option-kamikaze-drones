@@ -12,7 +12,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.2.0";
+        public const string PluginVersion = "1.2.1";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -100,12 +100,21 @@ namespace KamikazeDrones
                 }
 
                 var pilot = drone.GetComponent<Pilot>();
-                if (pilot != null && PilotCurrentStateField.GetValue(pilot) is AIPilotCombatModes combat)
+                if (pilot != null)
                 {
-                    CurrentTargetField.SetValue(combat, target);
-                    DestinationField?.SetValue(combat, target.transform.position.ToGlobalPosition());
-                    if (ControlInputsField?.GetValue(combat) is ControlInputs inputs)
-                        inputs.throttle = 1f;
+                    var currentState = PilotCurrentStateField.GetValue(pilot) as PilotBaseState;
+                    if (!(currentState is AIPilotCombatModes) && pilot.AICombatState != null)
+                    {
+                        pilot.SwitchState(pilot.AICombatState);
+                        currentState = pilot.AICombatState;
+                    }
+                    if (currentState is AIPilotCombatModes combat)
+                    {
+                        CurrentTargetField.SetValue(combat, target);
+                        DestinationField?.SetValue(combat, target.transform.position.ToGlobalPosition());
+                        if (ControlInputsField?.GetValue(combat) is ControlInputs inputs)
+                            inputs.throttle = 1f;
+                    }
                 }
 
                 float distSqr = (target.transform.position - drone.transform.position).sqrMagnitude;
@@ -362,9 +371,11 @@ namespace KamikazeDrones
             private static bool Prefix(Pilot __instance, PilotBaseState state)
             {
                 if (__instance == null || state == null) return true;
-                if (!ReferenceEquals(state, __instance.AILandingState)) return true;
                 var aircraft = __instance.aircraft;
-                if (IsKamikazeAircraft(aircraft))
+                if (!IsKamikazeAircraft(aircraft)) return true;
+                if (ReferenceEquals(state, __instance.AILandingState)
+                 || ReferenceEquals(state, __instance.AITaxiState)
+                 || ReferenceEquals(state, __instance.parkedState))
                     return false;
                 return true;
             }
