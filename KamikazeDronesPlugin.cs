@@ -11,8 +11,8 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.0.1";
-        public const string KamikazeName  = "Q-FD Kamikaze";
+        public const string PluginVersion = "1.0.2";
+        public const string KamikazeName  = "Q-4D Kamikaze";
 
         private static readonly FieldInfo PilotCurrentStateField =
             typeof(Pilot).GetField("currentState",
@@ -43,7 +43,7 @@ namespace KamikazeDrones
 
         private void Awake()
         {
-            _enabled      = Config.Bind("General", "Enabled",      true,   "Enable Q-FD Kamikaze runtime variant and dive behavior. Singleplayer only.");
+            _enabled      = Config.Bind("General", "Enabled",      true,   "Enable Q-4D Kamikaze runtime variant and dive behavior. Singleplayer only.");
             _scanInterval = Config.Bind("General", "ScanInterval", 0.5f,   "Seconds between target assignment scans.");
             _maxRange     = Config.Bind("General", "MaxRange",     25000f, "Maximum distance (m) to search for hostile naval/ground targets.");
             _impactRadius = Config.Bind("General", "ImpactRadius", 12f,    "Proximity radius (m) considered an impact.");
@@ -115,7 +115,7 @@ namespace KamikazeDrones
             {
                 if (def == null || string.IsNullOrEmpty(def.unitName)) continue;
                 if (def.unitName == KamikazeName) { _registered = true; return; }
-                if (baseDef == null && def.unitName.IndexOf("Q-FD", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                if (baseDef == null && def.unitName.IndexOf("Q-4D", System.StringComparison.OrdinalIgnoreCase) >= 0)
                     baseDef = def;
             }
             if (baseDef == null) return;
@@ -123,7 +123,7 @@ namespace KamikazeDrones
             var clone = Instantiate(baseDef);
             clone.name = baseDef.name + "_Kamikaze";
             clone.unitName = KamikazeName;
-            clone.jsonKey = string.IsNullOrEmpty(baseDef.jsonKey) ? "QFD_Kamikaze" : baseDef.jsonKey + "_Kamikaze";
+            clone.jsonKey = string.IsNullOrEmpty(baseDef.jsonKey) ? "Q4D_Kamikaze" : baseDef.jsonKey + "_Kamikaze";
             enc.aircraft.Add(clone);
 
             _registered = true;
