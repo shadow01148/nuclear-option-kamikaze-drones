@@ -12,7 +12,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.2.1";
+        public const string PluginVersion = "1.2.2";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -62,6 +62,7 @@ namespace KamikazeDrones
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(PilotSwitchStatePatch));
             _harmony.PatchAll(typeof(WeaponFirePatch));
+            _harmony.PatchAll(typeof(KamikazeDivePatch));
 
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
         }
@@ -365,6 +366,45 @@ namespace KamikazeDrones
             }
         }
 
+        // The combat AI never rams. With no usable weapon it sits in AttackMode.NoTarget and
+        // circles (or heads for an airbase); with weapons it attacks from standoff and breaks
+        // off at close range. It also clamps targetHeight above the ground and follows terrain.
+        // Writing currentTarget/destination from Update cannot beat that: the state overwrites
+        // both every FixedUpdate. For kamikaze drones, replace the state's flight step with a
+        // straight dive: terrain-following at altitude 0 (the waypoint becomes the ground along
+        // the line to the target), collision avoidance off, full throttle. The impact blast is
+        // still handled in Update().
+        [HarmonyPatch(typeof(AIPilotCombatModes), "FixedUpdateState")]
+        private static class KamikazeDivePatch
+        {
+            private static bool Prefix(AIPilotCombatModes __instance, Pilot pilot)
+            {
+                Aircraft aircraft = pilot != null ? pilot.aircraft : null;
+                if (!IsKamikazeAircraft(aircraft)) return true;
+
+                Unit target = CurrentTargetField?.GetValue(__instance) as Unit;
+                if (target == null) return true;
+
+                var inputs = aircraft.GetInputs();
+                if (inputs != null) inputs.throttle = 1f;
+
+                GlobalPosition aim = target.GlobalPosition();
+                Vector3 targetVel = target.rb != null ? target.rb.linearVelocity : Vector3.zero;
+                if (targetVel.sqrMagnitude > 1f)
+                {
+                    float lead = Mathf.Min(FastMath.Distance(aim, aircraft.GlobalPosition()) / Mathf.Max(aircraft.speed, 10f), 10f);
+                    aim += targetVel * lead;
+                }
+
+                if (aircraft.autopilot is AutopilotHelo)
+                    aircraft.autopilot.AutoAim(aim, 0f, aircraft.transform.forward, targetVel, followTerrain: true);
+                else
+                    aircraft.autopilot.AutoAim(aim, aimVelocity: true, ignoreCollisions: true, runwayAlign: false,
+                        effort: 1f, bankAllowed: 180f, followTerrain: true, altitudeHold: 0f, targetVelocity: targetVel);
+                return false;
+            }
+        }
+
         [HarmonyPatch(typeof(Pilot), "SwitchState")]
         private static class PilotSwitchStatePatch
         {
@@ -375,7 +415,8 @@ namespace KamikazeDrones
                 if (!IsKamikazeAircraft(aircraft)) return true;
                 if (ReferenceEquals(state, __instance.AILandingState)
                  || ReferenceEquals(state, __instance.AITaxiState)
-                 || ReferenceEquals(state, __instance.parkedState))
+                 || ReferenceEquals(state, __instance.parkedState)
+                 || ReferenceEquals(state, __instance.AITransportState))
                     return false;
                 return true;
             }
