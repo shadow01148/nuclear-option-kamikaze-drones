@@ -11,7 +11,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.0.3";
+        public const string PluginVersion = "1.0.4";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -137,7 +137,7 @@ namespace KamikazeDrones
         {
             if (enc.weaponMounts == null) return;
 
-            var clonedMounts = new Dictionary<WeaponMount, WeaponMount>();
+            WeaponMount baseMount = null;
             foreach (var wm in new List<WeaponMount>(enc.weaponMounts))
             {
                 if (wm == null) continue;
@@ -147,42 +147,78 @@ namespace KamikazeDrones
                 if (!isQ4D) continue;
                 if (!string.IsNullOrEmpty(wm.mountName) && wm.mountName.IndexOf("Kamikaze", System.StringComparison.OrdinalIgnoreCase) >= 0) continue;
 
-                var wmClone = Instantiate(wm);
-                wmClone.name = wm.name + "_Kamikaze";
-                wmClone.mountName = KamikazeName;
-                wmClone.jsonKey = string.IsNullOrEmpty(wm.jsonKey) ? "Q4D_Kamikaze_Mount" : wm.jsonKey + "_Kamikaze";
-                wmClone.description = "Kamikaze variant: dives into hostile ground, naval, or building targets on impact.";
-                enc.weaponMounts.Add(wmClone);
-                clonedMounts[wm] = wmClone;
+                if (baseMount == null || (!string.IsNullOrEmpty(wm.mountName) && wm.mountName.IndexOf("A2G", System.StringComparison.OrdinalIgnoreCase) >= 0))
+                    baseMount = wm;
             }
 
-            if (clonedMounts.Count == 0)
+            if (baseMount == null)
             {
                 Logger.LogWarning("No Q-4D WeaponMount found in Encyclopedia.weaponMounts for Drop Bays.");
                 return;
             }
 
+            var wmClone = Instantiate(baseMount);
+            wmClone.name = baseMount.name + "_Kamikaze";
+            wmClone.mountName = KamikazeName;
+            wmClone.jsonKey = string.IsNullOrEmpty(baseMount.jsonKey) ? "Q4D_Kamikaze_Mount" : baseMount.jsonKey + "_Kamikaze";
+            wmClone.description = "Kamikaze variant: dives into hostile ground, naval, or building targets on impact.";
+            enc.weaponMounts.Add(wmClone);
+
             int attached = 0;
             foreach (var def in enc.aircraft)
             {
                 if (def == null || def.unitPrefab == null) continue;
-                var wm = def.unitPrefab.GetComponent<WeaponManager>();
+                var wm = def.unitPrefab.GetComponentInChildren<WeaponManager>(true);
                 if (wm == null || wm.hardpointSets == null) continue;
                 foreach (var hs in wm.hardpointSets)
                 {
                     if (hs == null || hs.weaponOptions == null) continue;
-                    foreach (var kv in clonedMounts)
+                    bool hasQ4D = false;
+                    for (int i = 0; i < hs.weaponOptions.Count; i++)
                     {
-                        if (hs.weaponOptions.Contains(kv.Key) && !hs.weaponOptions.Contains(kv.Value))
+                        var opt = hs.weaponOptions[i];
+                        if (opt != null && !string.IsNullOrEmpty(opt.mountName) && opt.mountName.IndexOf("Q-4D", System.StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            hs.weaponOptions.Add(kv.Value);
+                            hasQ4D = true;
+                            break;
+                        }
+                    }
+                    if (hasQ4D && !hs.weaponOptions.Contains(wmClone))
+                    {
+                        hs.weaponOptions.Add(wmClone);
+                        attached++;
+                    }
+                }
+            }
+
+            if (attached == 0)
+            {
+                foreach (var wm in Resources.FindObjectsOfTypeAll<WeaponManager>())
+                {
+                    if (wm == null || wm.hardpointSets == null) continue;
+                    foreach (var hs in wm.hardpointSets)
+                    {
+                        if (hs == null || hs.weaponOptions == null) continue;
+                        bool hasQ4D = false;
+                        for (int i = 0; i < hs.weaponOptions.Count; i++)
+                        {
+                            var opt = hs.weaponOptions[i];
+                            if (opt != null && !string.IsNullOrEmpty(opt.mountName) && opt.mountName.IndexOf("Q-4D", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                hasQ4D = true;
+                                break;
+                            }
+                        }
+                        if (hasQ4D && !hs.weaponOptions.Contains(wmClone))
+                        {
+                            hs.weaponOptions.Add(wmClone);
                             attached++;
                         }
                     }
                 }
             }
 
-            Logger.LogInfo($"Registered {clonedMounts.Count} Drop Bay mount(s) for {KamikazeName}, attached to {attached} hardpoint set(s).");
+            Logger.LogInfo($"Registered Drop Bay mount '{KamikazeName}' (from '{baseMount.mountName}'), attached to {attached} hardpoint set(s).");
         }
 
         private void RefreshAssignments(Aircraft local)

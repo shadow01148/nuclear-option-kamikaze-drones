@@ -22,12 +22,12 @@
   "artifacts": [
     {
       "fileName": "NuclearOption-KamikazeDrones.dll",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "category": "release",
       "type": "plugin",
       "gameVersion": "0.35",
-      "downloadUrl": "https://github.com/shadow01148/nuclear-option-kamikaze-drones/releases/download/v1.0.3/NuclearOption-KamikazeDrones.dll",
-      "hash": "sha256:201B06B5E1E3E9571D54EBF85609E716FAA89DC865FAB96AD2BCFC80BA6D0BC7"
+      "downloadUrl": "https://github.com/shadow01148/nuclear-option-kamikaze-drones/releases/download/v1.0.4/NuclearOption-KamikazeDrones.dll",
+      "hash": "sha256:19D7A87E693905B6D2B3C9F6548E11CF991146B8E1DAF7FF23598519B3C48603"
     }
   ]
 }
