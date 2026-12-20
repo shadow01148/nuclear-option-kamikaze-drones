@@ -12,7 +12,7 @@ namespace KamikazeDrones
     {
         public const string PluginGuid    = "com.shadow01148.kamikazedrones";
         public const string PluginName    = "Kamikaze Drones";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.1.1";
         public const string KamikazeName  = "Q-4D (Kamikaze)";
 
         private static readonly FieldInfo PilotCurrentStateField =
@@ -61,6 +61,7 @@ namespace KamikazeDrones
 
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(PilotSwitchStatePatch));
+            _harmony.PatchAll(typeof(WeaponFirePatch));
 
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded — SINGLEPLAYER ONLY.");
         }
@@ -311,6 +312,30 @@ namespace KamikazeDrones
                 }
             }
         }
+        [HarmonyPatch(typeof(Weapon), "Fire")]
+        private static class WeaponFirePatch
+        {
+            private static readonly FieldInfo AttachedUnitField =
+                typeof(Weapon).GetField("attachedUnit",
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+            private static readonly FieldInfo CurrentTargetField =
+                typeof(Weapon).GetField("currentTarget",
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+            private static bool Prefix(Weapon __instance)
+            {
+                if (__instance == null || AttachedUnitField == null) return true;
+                if (AttachedUnitField.GetValue(__instance) is Aircraft a && IsKamikazeAircraft(a))
+                {
+                    var target = CurrentTargetField?.GetValue(__instance) as Unit;
+                    if (target == null || !(target is Missile))
+                        return false;
+                }
+                return true;
+            }
+        }
+
         [HarmonyPatch(typeof(Pilot), "SwitchState")]
         private static class PilotSwitchStatePatch
         {
