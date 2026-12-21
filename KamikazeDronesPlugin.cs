@@ -62,18 +62,35 @@ namespace KamikazeDrones
             AccessTools.FieldRefAccess<Missile, float>("blastYield");
         private static readonly Dictionary<Aircraft, float> _diveLogTimes = new Dictionary<Aircraft, float>();
 
+        // Warhead arming: spammed drones can bump the launching aircraft or each other right
+        // after release, and a detonation there puts a full-yield warhead next to the carrier.
+        private static readonly Dictionary<Aircraft, float> _spawnTimes = new Dictionary<Aircraft, float>();
+        private static readonly Dictionary<Aircraft, Vector3> _spawnPositions = new Dictionary<Aircraft, Vector3>();
+        private static readonly Dictionary<Aircraft, float> _armLogTimes = new Dictionary<Aircraft, float>();
+        private static readonly Dictionary<Aircraft, Aircraft> _launchers = new Dictionary<Aircraft, Aircraft>();
+
         private ConfigEntry<bool>  _enabled;
         private ConfigEntry<float> _scanInterval;
         private ConfigEntry<float> _maxRange;
         private ConfigEntry<float> _impactRadius;
         private ConfigEntry<float> _blastYield;
         private static ConfigEntry<bool> _verbose;
+        private static ConfigEntry<float> _armingDelay;
+        private static ConfigEntry<float> _armingDistance;
         private static BepInEx.Logging.ManualLogSource _log;
 
         private readonly Dictionary<Aircraft, Unit> _assignments = new Dictionary<Aircraft, Unit>();
         private Harmony _harmony;
         private float _nextScan;
         private bool _registered;
+
+        // Pilot lives on a child object, not the Aircraft root - GetComponent<Pilot>() returns null
+        // and silently disables every pilot-level patch. Aircraft.pilots[] is the real list.
+        private static Pilot GetPilot(Aircraft a)
+        {
+            if (a == null || a.pilots == null || a.pilots.Length == 0) return null;
+            return a.pilots[0];
+        }
 
         private static bool IsKamikazeAircraft(Aircraft a)
         {
@@ -106,6 +123,8 @@ namespace KamikazeDrones
             _impactRadius = Config.Bind("General", "ImpactRadius", 12f,    "Proximity radius (m) considered an impact.");
             _blastYield   = Config.Bind("General", "BlastYield",   500f,   "Explosion blast yield (kg) applied via DamageEffects.BlastFrag on impact.");
             _verbose      = Config.Bind("Debug",   "VerboseLogging", false, "Log registration, target locks, and impacts.");
+            _armingDelay  = Config.Bind("General", "ArmingDelay",    2.5f,  "Seconds after release before the warhead can detonate. Prevents spammed drones from blowing up the launching aircraft.");
+            _armingDistance = Config.Bind("General", "ArmingDistance", 250f, "Minimum distance (m) from the release point before the warhead can detonate.");
 
             _log = Logger;
             _blastYieldStatic = _blastYield.Value;
@@ -163,7 +182,10 @@ namespace KamikazeDrones
                     continue;
                 }
 
-                var pilot = drone.GetComponent<Pilot>();
+                // Never steer or throttle a drone that is still inside / stuck in its carrier.
+                if (!IsArmed(drone)) continue;
+
+                var pilot = GetPilot(drone);
                 if (pilot != null)
                 {
                     var currentState = PilotCurrentStateField?.GetValue(pilot) as PilotBaseState;
@@ -197,8 +219,8 @@ namespace KamikazeDrones
                 }
                 if (distSqr <= impactSqr)
                 {
-                    Detonate(drone, target.transform.position);
-                    (done ?? (done = new List<Aircraft>())).Add(drone);
+                    if (Detonate(drone, target.transform.position, "proximity"))
+                        (done ?? (done = new List<Aircraft>())).Add(drone);
                 }
             }
 
@@ -413,7 +435,7 @@ namespace KamikazeDrones
 
                 if (_verbose.Value)
                 {
-                    var p = a.GetComponent<Pilot>();
+                    var p = GetPilot(a);
                     string st = (p != null && PilotCurrentStateField != null)
                         ? (PilotCurrentStateField.GetValue(p)?.GetType().Name ?? "null") : "no pilot";
                     Logger.LogInfo($"Kamikaze drone {a.name}: pilotType={(p != null ? p.pilotType.ToString() : "?")} state={st} definition={(a.definition != null ? a.definition.unitName : "null")}");
@@ -499,7 +521,7 @@ namespace KamikazeDrones
             private static bool Prefix(AIPilotCombatModes __instance, Pilot pilot)
             {
                 Aircraft aircraft = pilot != null ? pilot.aircraft : null;
-                if (!IsKamikazeAircraft(aircraft)) return true;
+                if (!IsKamikazeAircraft(aircraft) || !IsArmed(aircraft)) return true;
 
                 Unit target = CurrentTargetField?.GetValue(__instance) as Unit;
                 if (target == null) return true;
@@ -518,7 +540,7 @@ namespace KamikazeDrones
             private static bool Prefix(AIHeloCombatState __instance, Pilot pilot)
             {
                 Aircraft aircraft = pilot != null ? pilot.aircraft : null;
-                if (!IsKamikazeAircraft(aircraft)) return true;
+                if (!IsKamikazeAircraft(aircraft) || !IsArmed(aircraft)) return true;
 
                 Unit target = HeloCurrentTargetField?.GetValue(__instance) as Unit;
                 if (target == null) return true;
@@ -539,7 +561,7 @@ namespace KamikazeDrones
             Vector3 now = aircraft.transform.position;
             if (WaterManager.IsUnderWater(now))
             {
-                Detonate(aircraft, now);
+                Detonate(aircraft, now, "water");
                 return;
             }
             if (_lastPositions.TryGetValue(aircraft, out Vector3 previous))
@@ -547,7 +569,7 @@ namespace KamikazeDrones
                 float radius = _impactRadiusStatic + Mathf.Max(target.radarAlt, 0f);
                 if (SegmentDistanceSqr(previous, now, target.transform.position) <= radius * radius)
                 {
-                    Detonate(aircraft, now);
+                    Detonate(aircraft, now, "swept");
                     return;
                 }
             }
@@ -598,7 +620,7 @@ namespace KamikazeDrones
 
             private static bool Prefix(AIPilotCombatModes __instance, Aircraft ___aircraft)
             {
-                if (!IsKamikazeAircraft(___aircraft)) return true;
+                if (!IsKamikazeAircraft(___aircraft) || !IsArmed(___aircraft)) return true;
                 TimeWithoutTarget(__instance) = 0f;
                 Unit target = CurrentTargetField?.GetValue(__instance) as Unit;
                 if (target == null || target.disabled) target = NearestHostile(___aircraft);
@@ -620,7 +642,7 @@ namespace KamikazeDrones
 
             private static bool Prefix(AIHeloCombatState __instance, Aircraft ___aircraft)
             {
-                if (!IsKamikazeAircraft(___aircraft)) return true;
+                if (!IsKamikazeAircraft(___aircraft) || !IsArmed(___aircraft)) return true;
                 TimeWithoutTarget(__instance) = 0f;
                 Unit target = HeloCurrentTargetField?.GetValue(__instance) as Unit;
                 if (target == null || target.disabled) target = NearestHostile(___aircraft);
@@ -642,8 +664,12 @@ namespace KamikazeDrones
                 Aircraft drone = __instance.parentUnit as Aircraft;
                 if (drone == null || !drone.LocalSim || !IsKamikazeAircraft(drone)) return;
                 if (collision.contactCount == 0 || collision.relativeVelocity.sqrMagnitude < 4f) return;
+                // Never detonate against a friendly unit (the launching carrier, a wingman,
+                // another drone): the blast would kill them.
+                Unit hit = collision.collider != null ? collision.collider.GetComponentInParent<Unit>() : null;
+                if (hit != null && hit.NetworkHQ == drone.NetworkHQ) return;
                 ContactPoint contact = collision.GetContact(0);
-                Detonate(drone, contact.point);
+                Detonate(drone, contact.point, "collision");
             }
         }
 
@@ -656,7 +682,7 @@ namespace KamikazeDrones
             {
                 Aircraft drone = __instance.parentUnit as Aircraft;
                 if (drone == null || !drone.LocalSim || !IsKamikazeAircraft(drone)) return;
-                Detonate(drone, __instance.xform.position);
+                Detonate(drone, __instance.xform.position, "fragments");
             }
         }
 
@@ -678,11 +704,48 @@ namespace KamikazeDrones
             return _referenceMissile;
         }
 
-        private static void Detonate(Aircraft drone, Vector3 position)
+        // Armed = past the delay, clear of the release point, and clear of the aircraft it came
+        // from. A drone that never dropped out of the bay, or got stuck in the cargo hold, stays
+        // inside the carrier and is therefore never allowed to detonate.
+        private static bool IsArmed(Aircraft drone)
         {
-            if (drone == null || !_detonated.Add(drone)) return;
+            if (drone == null) return false;
+            if (_spawnTimes.TryGetValue(drone, out float spawnedAt)
+                && Time.time - spawnedAt < _armingDelay.Value) return false;
+            if (_spawnPositions.TryGetValue(drone, out Vector3 spawnPos)
+                && (drone.transform.position - spawnPos).sqrMagnitude
+                   < _armingDistance.Value * _armingDistance.Value) return false;
+            if (_launchers.TryGetValue(drone, out Aircraft carrier))
+            {
+                if (carrier == null) { _launchers.Remove(drone); return true; }
+                float safe = Mathf.Max(carrier.maxRadius, 20f) + 30f;
+                if ((drone.transform.position - carrier.transform.position).sqrMagnitude < safe * safe)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool Detonate(Aircraft drone, Vector3 position, string reason)
+        {
+            if (drone == null || !_detonated.Add(drone)) return false;
+
+            // Not a one-shot failure: release the guard so a later real impact still counts.
+            if (!IsArmed(drone))
+            {
+                _detonated.Remove(drone);
+                if (_verbose.Value && (!_armLogTimes.TryGetValue(drone, out float t) || Time.time - t > 2f))
+                {
+                    _armLogTimes[drone] = Time.time;
+                    _log?.LogInfo($"Kamikaze detonation held ({reason}): drone still inside arming zone of its carrier.");
+                }
+                return false;
+            }
+            _spawnTimes.Remove(drone);
+            _spawnPositions.Remove(drone);
+            _launchers.Remove(drone);
+
             if (_verbose.Value)
-                _log?.LogInfo($"Kamikaze impact: {drone.name} at {position} (yield {_blastYieldStatic})");
+                _log?.LogInfo($"Kamikaze impact: {drone.name} at {position} via {reason} (yield {_blastYieldStatic})");
 
             if (drone.LocalSim)
             {
@@ -711,6 +774,7 @@ namespace KamikazeDrones
                 }
             }
             Destroy(drone.gameObject);
+            return true;
         }
 
         private static float SegmentDistanceSqr(Vector3 a, Vector3 b, Vector3 p)
@@ -736,7 +800,22 @@ namespace KamikazeDrones
                 Loadout actual = loadout != null ? loadout : __result.loadout;
                 if (!SameLoadout(actual, (Loadout)_kamikazeLoadout)) return;
                 __result.gameObject.AddComponent<KamikazeDroneMarker>();
-                if (_verbose.Value) _log?.LogInfo($"Marked spawned drone '{__result.name}' as kamikaze.");
+                _spawnTimes[__result] = Time.time;
+                _spawnPositions[__result] = __result.transform.position;
+
+                // Remember the aircraft it came out of. Drones released inside the bay (or
+                // stuck in the hold afterwards) sit within its bounds and must not detonate.
+                Aircraft carrier = null;
+                float carrierSqr = 200f * 200f;
+                foreach (var other in FindObjectsOfType<Aircraft>())
+                {
+                    if (other == null || other == __result || other.NetworkHQ != __result.NetworkHQ) continue;
+                    float d = (other.transform.position - __result.transform.position).sqrMagnitude;
+                    if (d < carrierSqr) { carrierSqr = d; carrier = other; }
+                }
+                if (carrier != null) _launchers[__result] = carrier;
+
+                if (_verbose.Value) _log?.LogInfo($"Marked spawned drone '{__result.name}' as kamikaze (carrier '{(carrier != null ? carrier.name : "none")}').");
             }
         }
 
